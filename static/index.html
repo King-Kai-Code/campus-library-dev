@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>校园图书借阅管理系统 - 杨开 (2024214414)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: "Microsoft YaHei", system-ui, sans-serif; background: #f3f6fa; color: #1e293b; line-height: 1.5; }
+    header { background: #1b365d; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { font-size: 20px; }
+    header .meta { font-size: 13px; color: #cbd5e1; }
+    .container { max-width: 1020px; margin: 24px auto; padding: 0 16px; }
+    .card { background: #fff; border-radius: 10px; padding: 20px; margin-bottom: 20px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
+    .card h2 { font-size: 16px; color: #1b365d; margin-bottom: 14px; border-left: 4px solid #2b6cb0; padding-left: 10px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, select { padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; }
+    button { padding: 8px 14px; border: none; border-radius: 6px; background: #2b6cb0; color: #fff; cursor: pointer; font-size: 14px; }
+    button:hover { background: #1e4e8c; }
+    button.secondary { background: #64748b; }
+    button.danger { background: #dc2626; }
+    button.success { background: #16a34a; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+    th { background: #f8fafc; color: #334155; font-weight: 600; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; }
+    .badge-active { background: #fef3c7; color: #92400e; }
+    .badge-done { background: #dcfce7; color: #166534; }
+    .toast { position: fixed; top: 20px; right: 20px; background: #1b365d; color: #fff; padding: 10px 16px; border-radius: 8px; display: none; z-index: 999; }
+    .hint { font-size: 12px; color: #64748b; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>校园图书借阅管理系统</h1>
+      <div class="meta">作者：杨开 | 学号：2024214414 | FastAPI + SQLite</div>
+    </div>
+    <div id="userStatus" class="row"></div>
+  </header>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="container">
+    <!-- 登录/注册区 -->
+    <div class="card" id="authCard">
+      <h2>用户登录 / 注册</h2>
+      <div class="row">
+        <input id="username" placeholder="用户名" value="yangkai" />
+        <input id="password" type="password" placeholder="密码" value="123456" />
+        <button onclick="login()">登录</button>
+        <button class="secondary" onclick="register()">注册新读者</button>
+      </div>
+      <div class="hint">默认测试账号：普通读者 yangkai / 123456；管理员 admin / 123456</div>
+    </div>
+
+    <!-- 管理员入库区 -->
+    <div class="card" id="adminCard" style="display:none;">
+      <h2>管理员：新增图书入库</h2>
+      <div class="row">
+        <input id="bookTitle" placeholder="书名" />
+        <input id="bookAuthor" placeholder="作者" />
+        <input id="bookIsbn" placeholder="ISBN" />
+        <select id="bookCategory"></select>
+        <input id="bookStock" type="number" min="1" value="3" style="width:80px;" />
+        <button class="success" onclick="addBook()">确认入库</button>
+      </div>
+    </div>
+
+    <!-- 图书查询与借阅 -->
+    <div class="card">
+      <h2>馆藏图书查询与借阅</h2>
+      <div class="row">
+        <input id="searchKw" placeholder="输入书名、作者或 ISBN 搜索..." style="flex:1; min-width:220px;" />
+        <button onclick="loadBooks()">搜索</button>
+        <button class="secondary" onclick="document.getElementById('searchKw').value=''; loadBooks();">重置</button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>ID</th><th>书名</th><th>作者</th><th>分类</th><th>ISBN</th><th>可借 / 总藏</th><th>操作</th></tr>
+        </thead>
+        <tbody id="bookTable"></tbody>
+      </table>
+    </div>
+
+    <!-- 借阅记录 -->
+    <div class="card">
+      <h2>借阅记录与归还</h2>
+      <table>
+        <thead>
+          <tr><th>单号</th><th>借阅人</th><th>图书名称</th><th>借出时间</th><th>应还时间</th><th>状态</th><th>操作</th></tr>
+        </thead>
+        <tbody id="recordTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    let currentUser = null;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      setTimeout(() => { el.style.display = "none"; }, 2500);
+    }
+
+    async function api(url, options = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...options
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "请求失败");
+      return data;
+    }
+
+    function updateUserUI() {
+      const statusEl = document.getElementById("userStatus");
+      const authCard = document.getElementById("authCard");
+      const adminCard = document.getElementById("adminCard");
+      if (currentUser) {
+        statusEl.innerHTML = `<span>当前用户：<b>${currentUser.username}</b>（${currentUser.role === 'admin' ? '管理员' : '读者'}）</span>
+          <button class="secondary" onclick="logout()">退出登录</button>`;
+        authCard.style.display = "none";
+        adminCard.style.display = currentUser.role === "admin" ? "block" : "none";
+      } else {
+        statusEl.innerHTML = `<span>未登录（访客模式）</span>`;
+        authCard.style.display = "block";
+        adminCard.style.display = "none";
+      }
+      loadBooks();
+      loadRecords();
+    }
+
+    async function login() {
+      try {
+        currentUser = await api("/api/login", {
+          method: "POST",
+          body: JSON.stringify({
+            username: document.getElementById("username").value,
+            password: document.getElementById("password").value
+          })
+        });
+        showToast("登录成功：" + currentUser.username);
+        updateUserUI();
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function register() {
+      try {
+        currentUser = await api("/api/register", {
+          method: "POST",
+          body: JSON.stringify({
+            username: document.getElementById("username").value,
+            password: document.getElementById("password").value
+          })
+        });
+        showToast("注册并登录成功：" + currentUser.username);
+        updateUserUI();
+      } catch (e) { showToast(e.message); }
+    }
+
+    function logout() {
+      currentUser = null;
+      showToast("已退出登录");
+      updateUserUI();
+    }
+
+    async function loadCategories() {
+      const list = await api("/api/categories");
+      document.getElementById("bookCategory").innerHTML =
+        list.map(c => `<option value="${c.id}">${c.name}</option>`).join("");
+    }
+
+    async function loadBooks() {
+      const kw = encodeURIComponent(document.getElementById("searchKw").value || "");
+      const books = await api(`/api/books?keyword=${kw}`);
+      document.getElementById("bookTable").innerHTML = books.map(b => `
+        <tr>
+          <td>${b.id}</td>
+          <td><b>${b.title}</b></td>
+          <td>${b.author}</td>
+          <td>${b.category_name || "-"}</td>
+          <td>${b.isbn}</td>
+          <td>${b.available_stock} / ${b.total_stock}</td>
+          <td class="row">
+            <button onclick="borrowBook(${b.id})" ${!currentUser || b.available_stock <= 0 ? "disabled" : ""}>借阅</button>
+            ${currentUser && currentUser.role === "admin" ? `<button class="danger" onclick="deleteBook(${b.id})">下架</button>` : ""}
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function addBook() {
+      try {
+        await api("/api/books", {
+          method: "POST",
+          body: JSON.stringify({
+            title: document.getElementById("bookTitle").value,
+            author: document.getElementById("bookAuthor").value,
+            isbn: document.getElementById("bookIsbn").value,
+            category_id: Number(document.getElementById("bookCategory").value),
+            total_stock: Number(document.getElementById("bookStock").value),
+            operator: currentUser.username
+          })
+        });
+        showToast("图书入库成功");
+        document.getElementById("bookTitle").value = "";
+        document.getElementById("bookAuthor").value = "";
+        document.getElementById("bookIsbn").value = "";
+        loadBooks();
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function deleteBook(id) {
+      try {
+        await api(`/api/books/${id}?operator=${currentUser.username}`, { method: "DELETE" });
+        showToast("图书已下架");
+        loadBooks();
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function borrowBook(bookId) {
+      try {
+        const res = await api("/api/borrow", {
+          method: "POST",
+          body: JSON.stringify({ user_id: currentUser.id, book_id: bookId })
+        });
+        showToast(res.message);
+        loadBooks();
+        loadRecords();
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function returnBook(recordId) {
+      try {
+        const res = await api(`/api/return/${recordId}`, { method: "POST" });
+        showToast(res.message);
+        loadBooks();
+        loadRecords();
+      } catch (e) { showToast(e.message); }
+    }
+
+    async function loadRecords() {
+      const query = currentUser && currentUser.role !== "admin" ? `?user_id=${currentUser.id}` : "";
+      const records = await api(`/api/records${query}`);
+      document.getElementById("recordTable").innerHTML = records.length
+        ? records.map(r => `
+          <tr>
+            <td>#${r.id}</td>
+            <td>${r.username}</td>
+            <td>${r.title}</td>
+            <td>${r.borrow_time}</td>
+            <td>${r.due_time}</td>
+            <td><span class="badge ${r.status === '借阅中' ? 'badge-active' : 'badge-done'}">${r.status}</span></td>
+            <td>
+              ${r.status === '借阅中' && currentUser ? `<button class="success" onclick="returnBook(${r.id})">归还</button>` : (r.return_time || "-")}
+            </td>
+          </tr>
+        `).join("")
+        : `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">暂无借阅记录</td></tr>`;
+    }
+
+    loadCategories();
+    updateUserUI();
+  </script>
+</body>
+</html>
